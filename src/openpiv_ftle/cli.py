@@ -123,7 +123,22 @@ def main(argv: list[str] | None = None) -> int:
     bench.add_argument("--epochs", type=int, default=10)
     bench.add_argument("--size", type=int, default=128)
 
+    b2 = sub.add_parser("benchmark2", help="Corrected assimilation vs OpenPIV vs truth")
+    b2.add_argument("--case", choices=["poiseuille", "taylor_couette", "double_gyre", "all"],
+                    default="poiseuille")
+    b2.add_argument("--size", type=int, default=256)
+    b2.add_argument("--iters", type=int, default=3000, help="total optimiser steps")
+
     args = parser.parse_args(argv)
+    if args.command == "benchmark2":
+        from .assim import AssimConfig
+        from .bench2 import run_case
+
+        names = ["poiseuille", "taylor_couette", "double_gyre"] if args.case == "all" else [args.case]
+        for n in names:
+            fit = max(1, args.iters // 5)
+            run_case(n, size=args.size, cfg=AssimConfig(iters_fit=fit, iters_refine=args.iters - fit))
+        return 0
     if args.command == "benchmark":
         _run_benchmark(args.case, args.epochs, args.size)
         return 0
