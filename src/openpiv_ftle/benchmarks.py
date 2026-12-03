@@ -192,7 +192,9 @@ class DoubleGyreFlow:
 
         u = -np.pi * self.A * np.sin(np.pi * f) * np.cos(np.pi * yg)
         v = np.pi * self.A * np.cos(np.pi * f) * np.sin(np.pi * yg) * df_dx
-        return u, v
+        # chain rule for y = 2*yg - 1 (gyre box stretched onto the square image):
+        # without the factor 2 the mapped field has div u != 0
+        return u, 2.0 * v
 
     def reference_ftle(
         self,
@@ -263,7 +265,9 @@ class SyntheticPIVGenerator:
         glare_intensity: float = 140.0,
         noise_std: float = 3.0,
         seed: int = 42,
+        pathline_substeps: int = 8,
     ) -> None:
+        self.pathline_substeps = pathline_substeps
         self.height, self.width = image_size
         self.density = density
         self.diam_mean = particle_diam_mean
@@ -284,7 +288,8 @@ class SyntheticPIVGenerator:
     ) -> SyntheticPIVDataset:
         H, W = self.height, self.width
         l_ref = flow.l_ref
-        px_per_m = 0.5 * max(H, W) / l_ref
+        # [-1, 1] spans pixel centres 0 .. W-1 (grid_sample align_corners=True)
+        px_per_m = 0.5 * (max(H, W) - 1) / l_ref
         scaling = ScalingConfig(
             image_height=H,
             image_width=W,
@@ -326,9 +331,25 @@ class SyntheticPIVGenerator:
             x1_m = (x1_px / (W - 1) * 2.0 - 1.0) * l_ref
             y1_m = (1.0 - y1_row / (H - 1) * 2.0) * l_ref
 
-            u_m, v_m = flow.velocity_phys(x1_m, y1_m, t0)
-            x2_px = x1_px + u_m * dt_phys * px_per_m
-            y2_row = y1_row - v_m * dt_phys * px_per_m
+            if self.pathline_substeps > 0:
+                # exact pathline over [t0, t0 + dt] (RK4 sub-steps)
+                xm, ym = x1_m.copy(), y1_m.copy()
+                hs = dt_phys / self.pathline_substeps
+                ts = t0
+                for _ in range(self.pathline_substeps):
+                    k1 = flow.velocity_phys(xm, ym, ts)
+                    k2 = flow.velocity_phys(xm + 0.5 * hs * k1[0], ym + 0.5 * hs * k1[1], ts + 0.5 * hs)
+                    k3 = flow.velocity_phys(xm + 0.5 * hs * k2[0], ym + 0.5 * hs * k2[1], ts + 0.5 * hs)
+                    k4 = flow.velocity_phys(xm + hs * k3[0], ym + hs * k3[1], ts + hs)
+                    xm = xm + hs / 6.0 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+                    ym = ym + hs / 6.0 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+                    ts += hs
+                x2_px = (xm / l_ref + 1.0) * 0.5 * (W - 1)
+                y2_row = (1.0 - ym / l_ref) * 0.5 * (H - 1)
+            else:  # legacy: forward-Euler displacement u(x1, t0) * dt
+                u_m, v_m = flow.velocity_phys(x1_m, y1_m, t0)
+                x2_px = x1_px + u_m * dt_phys * px_per_m
+                y2_row = y1_row - v_m * dt_phys * px_per_m
 
             n_keep = len(x1_px)
             # Convert particle diameter (~1.6 px) to Gaussian sigma (~0.65 px)
